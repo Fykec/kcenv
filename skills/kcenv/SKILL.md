@@ -1,6 +1,6 @@
 ---
 name: kcenv
-description: 使用本机 kcenv 管理 macOS Keychain 中的环境变量秘钥。适用于用户要求读写/迁移/验证 API Key、token、shell 环境变量、fish env.fish、Keychain security wrapper，或让 Codex/Claude/pi 等 CLI 从本机秘钥中心读取环境变量时使用。
+description: 使用本机 kcenv 管理环境变量秘钥（macOS Keychain / Linux Secret Service）。适用于用户要求读写/迁移/验证 API Key、token、shell 环境变量、fish env.fish、秘钥环 wrapper，或让 Codex/Claude/pi 等 CLI 从本机秘钥中心读取环境变量时使用。
 ---
 
 # kcenv
@@ -10,19 +10,23 @@ description: 使用本机 kcenv 管理 macOS Keychain 中的环境变量秘钥�
 `kcenv` 是一个轻量 wrapper：
 
 - 命令路径：`~/.local/bin/kcenv`
-- Keychain service：`kcenv`
-- Keychain 索引 account：`__KCENV_KEYS__`
+- 秘钥命名空间 service：`kcenv`
+- 索引 account：`__KCENV_KEYS__`
 - fish 自动加载：`~/.config/fish/conf.d/kcenv.fish`
+- macOS 后端：`security`（Keychain）
+- Linux 后端：`secret-tool`（Freedesktop Secret Service，需安装 `libsecret-tools`）
 
 ## 安全原则
 
 必须遵守：
 
 1. **不打印明文秘钥**：输出时只显示变量名、长度、是否存在、哈希摘要；除非用户明确要求显示某个值。
-2. **只操作 kcenv 命名空间**：只能通过 `kcenv` 命令或精确的 `security -s kcenv -a NAME` 操作，不扫描整个 Keychain。
+2. **只操作 kcenv 命名空间**：只能通过 `kcenv` 命令或精确的属性对操作，不扫描全局秘钥库。
+   - macOS：`security -s kcenv -a NAME`
+   - Linux：`secret-tool lookup service kcenv account NAME`
 3. **只处理明确指定的 key**：不要猜测、不要批量导入未确认的文件；导入前先列出变量名让用户确认，除非用户已明确指定范围。
-4. **索引也在 Keychain 中**：`__KCENV_KEYS__` 只保存变量名列表，不保存秘钥值；不要把它当作普通环境变量读写。
-5. **修改前说明**：涉及写入 Keychain、删除 Keychain 条目、修改 shell 配置前，先说明会改哪里和为什么。
+4. **索引也在秘钥环中**：`__KCENV_KEYS__` 只保存变量名列表，不保存秘钥值；不要把它当作普通环境变量读写。
+5. **修改前说明**：涉及写入秘钥环、删除条目、修改 shell 配置前，先说明会改哪里和为什么。
 6. **验证优先**：写入后用非明文方式验证，例如比较长度、哈希、`kcenv get` 与来源值是否一致。
 7. **最小权限**：不要把生产数据库、高权限 token、无关服务秘钥自动注入到 agent 进程，除非用户明确要求。
 
@@ -57,7 +61,7 @@ printf '%s\n' "$VALUE" | kcenv set NAME
 ~/.config/fish/conf.d/kcenv.fish
 ```
 
-因此新开交互式 fish 后，Keychain 中 `service=kcenv`、`account=__KCENV_KEYS__` 索引列出的变量会自动注入环境。
+因此新开交互式 fish 后，秘钥环中 `service=kcenv`、`account=__KCENV_KEYS__` 索引列出的变量会自动注入环境。
 
 ## 导入 env.fish 的流程
 
@@ -89,8 +93,10 @@ fish -n /tmp/kcenv-export.fish
 ## 排错
 
 - 如果非交互 `fish -c` 没有加载变量，先确认 `kcenv.fish` 中是否有 `status is-interactive` 条件；这是预期行为。
-- 如果 Keychain 弹权限确认，让用户在 macOS 弹窗中允许当前终端/agent 访问。
-- 如果后台任务、SSH、launchd 读取失败，考虑 Keychain 未解锁或没有 GUI 会话权限。
+- macOS：如果 Keychain 弹权限确认，让用户在弹窗中允许当前终端/agent 访问。
+- macOS：如果后台任务、SSH、launchd 读取失败，考虑 Keychain 未解锁或没有 GUI 会话权限。
+- Linux：如果报 `secret-tool not found`，安装 `libsecret-tools`（Arch 安装 `libsecret`）。
+- Linux：如果 SSH/无头环境读取失败，考虑 Secret Service 未运行或 keyring 未解锁；KDE 用户确认 KWallet Secret Service 已启用。
 - 如果 `kcenv export --fish` 失败，检查 `__KCENV_KEYS__` 索引是否包含非法变量名。
 
 ## 禁止操作
@@ -98,8 +104,12 @@ fish -n /tmp/kcenv-export.fish
 不要执行：
 
 ```sh
+# macOS
 security dump-keychain
 security find-generic-password -g
+
+# Linux
+secret-tool search --all
 ```
 
-不要全局枚举 Keychain，也不要读取 service 不是 `kcenv` 的条目；不要把 `__KCENV_KEYS__` 暴露给普通 shell 环境。
+不要全局枚举秘钥库，也不要读取 service 不是 `kcenv` 的条目；不要把 `__KCENV_KEYS__` 暴露给普通 shell 环境。

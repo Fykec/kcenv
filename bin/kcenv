@@ -7,20 +7,43 @@ INDEX_ACCOUNT="__KCENV_KEYS__"
 usage() {
     cat <<'EOF'
 Usage:
-  kcenv set NAME          Store NAME in macOS Keychain
-  kcenv get NAME          Print NAME from macOS Keychain
+  kcenv set NAME          Store NAME in the system secret store
+  kcenv get NAME          Print NAME from the system secret store
   kcenv list              List names managed by kcenv
-  kcenv delete NAME       Delete NAME from macOS Keychain and index
+  kcenv delete NAME       Delete NAME from the secret store and index
   kcenv export --fish     Print fish exports for managed names
   kcenv export --sh       Print POSIX sh exports for managed names
 EOF
 }
 
-need_security() {
-    if ! command -v security >/dev/null 2>&1; then
-        echo "kcenv: security command not found" >&2
-        exit 1
-    fi
+detect_backend() {
+    case "$(uname -s)" in
+        Darwin) printf 'macos' ;;
+        Linux) printf 'linux' ;;
+        *) printf 'unsupported' ;;
+    esac
+}
+
+need_backend() {
+    backend=$(detect_backend)
+    case "$backend" in
+        macos)
+            if ! command -v security >/dev/null 2>&1; then
+                echo "kcenv: security command not found (macOS)" >&2
+                exit 1
+            fi
+            ;;
+        linux)
+            if ! command -v secret-tool >/dev/null 2>&1; then
+                echo "kcenv: secret-tool not found (install libsecret-tools)" >&2
+                exit 1
+            fi
+            ;;
+        *)
+            echo "kcenv: unsupported OS: $(uname -s)" >&2
+            exit 1
+            ;;
+    esac
 }
 
 is_valid_name() {
@@ -50,13 +73,51 @@ normalize_index() {
     printf '%s\n' "$1" | tr ' ' '\n' | sed '/^$/d' | sort -u
 }
 
+secret_get() {
+    backend=$(detect_backend)
+    case "$backend" in
+        macos)
+            security find-generic-password -s "$SERVICE" -a "$1" -w 2>/dev/null
+            ;;
+        linux)
+            secret-tool lookup service "$SERVICE" account "$1" 2>/dev/null
+            ;;
+    esac
+}
+
+secret_set() {
+    account=$1
+    value=$2
+    backend=$(detect_backend)
+    case "$backend" in
+        macos)
+            security add-generic-password -U -s "$SERVICE" -a "$account" -w "$value" >/dev/null
+            ;;
+        linux)
+            printf '%s' "$value" | secret-tool store --label="kcenv $account" service "$SERVICE" account "$account" >/dev/null
+            ;;
+    esac
+}
+
+secret_delete() {
+    backend=$(detect_backend)
+    case "$backend" in
+        macos)
+            security delete-generic-password -s "$SERVICE" -a "$1" >/dev/null 2>&1 || true
+            ;;
+        linux)
+            secret-tool clear service "$SERVICE" account "$1" >/dev/null 2>&1 || true
+            ;;
+    esac
+}
+
 read_index() {
-    normalize_index "$(keychain_get "$INDEX_ACCOUNT" || true)"
+    normalize_index "$(secret_get "$INDEX_ACCOUNT" || true)"
 }
 
 write_index() {
     index=$(normalize_index "$1" | tr '\n' ' ' | sed 's/[[:space:]]*$//')
-    security add-generic-password -U -s "$SERVICE" -a "$INDEX_ACCOUNT" -w "$index" >/dev/null
+    secret_set "$INDEX_ACCOUNT" "$index"
 }
 
 add_to_index() {
@@ -81,13 +142,10 @@ read_secret() {
         printf '\n' >&2
         printf '%s' "$secret"
     else
-        IFS= read -r secret || secret=
+        # read may return non-zero at EOF without a trailing newline, but still set secret
+        IFS= read -r secret || true
         printf '%s' "$secret"
     fi
-}
-
-keychain_get() {
-    security find-generic-password -s "$SERVICE" -a "$1" -w 2>/dev/null
 }
 
 fish_quote() {
@@ -101,9 +159,9 @@ sh_quote() {
 cmd_set() {
     [ "$#" -eq 1 ] || { usage >&2; exit 1; }
     validate_user_name "$1"
-    need_security
+    need_backend
     value=$(read_secret "$1")
-    security add-generic-password -U -s "$SERVICE" -a "$1" -w "$value" >/dev/null
+    secret_set "$1" "$value"
     add_to_index "$1"
     echo "kcenv: stored $1"
 }
@@ -111,20 +169,20 @@ cmd_set() {
 cmd_get() {
     [ "$#" -eq 1 ] || { usage >&2; exit 1; }
     validate_user_name "$1"
-    need_security
-    keychain_get "$1"
+    need_backend
+    secret_get "$1"
 }
 
 cmd_list() {
-    need_security
+    need_backend
     printf '%s\n' "$(read_index)" | sed '/^$/d' | sort -u
 }
 
 cmd_delete() {
     [ "$#" -eq 1 ] || { usage >&2; exit 1; }
     validate_user_name "$1"
-    need_security
-    security delete-generic-password -s "$SERVICE" -a "$1" >/dev/null 2>&1 || true
+    need_backend
+    secret_delete "$1"
     remove_from_index "$1"
     echo "kcenv: deleted $1"
 }
@@ -136,11 +194,11 @@ cmd_export() {
         *) usage >&2; exit 1 ;;
     esac
 
-    need_security
+    need_backend
     read_index | while IFS= read -r name || [ -n "$name" ]; do
         [ -n "$name" ] || continue
         validate_name "$name"
-        value=$(keychain_get "$name" || true)
+        value=$(secret_get "$name" || true)
         [ -n "$value" ] || continue
         case "$1" in
             --fish)

@@ -1,21 +1,24 @@
 # kcenv
 
-`kcenv` 是一个基于 macOS Keychain 的轻量环境变量秘钥管理脚本。
+`kcenv` 是一个跨平台轻量环境变量秘钥管理脚本。
 
-它适合把 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`REDMINE_API_KEY` 这类本机秘钥从 shell 配置文件中移出，统一存到 Keychain，再按需导出给 fish、sh、脚本或 CLI agent 使用。
+它适合把 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`REDMINE_API_KEY` 这类本机秘钥从 shell 配置文件中移出，统一存到系统秘钥环，再按需导出给 fish、sh、脚本或 CLI agent 使用。
+
+- **macOS**：使用 Keychain（`security` 命令）
+- **Linux**：使用 Freedesktop Secret Service（`secret-tool` 命令，通常由 gnome-keyring 或 KWallet 提供）
 
 ## 特性
 
-- 只使用 macOS 原生 `security` 命令，无额外运行时依赖。
-- 所有条目固定存放在 Keychain service：`kcenv`。
-- 内部索引也存放在 Keychain account：`__KCENV_KEYS__`。
-- 不扫描整个 Keychain，不读取其他 app 的 Keychain 数据。
+- macOS 使用原生 `security` 命令；Linux 使用 `secret-tool`，无 Python/Node 等额外运行时。
+- 所有条目固定存放在 service：`kcenv`、account：`NAME`。
+- 内部索引 account：`__KCENV_KEYS__`，只保存变量名列表。
+- 不扫描全局秘钥库，不读取其他 app 的秘钥数据。
 - 支持 `fish` 和 POSIX `sh` 导出格式。
 - 变量值不会写入仓库或 shell 配置文件。
 
 ## 安全模型
 
-`kcenv` 使用以下 Keychain 结构：
+`kcenv` 使用统一的命名空间：
 
 ```text
 service = kcenv
@@ -27,12 +30,35 @@ account = REDMINE_API_KEY     # 真实秘钥值
 `kcenv list` 和 `kcenv export` 只读取 `__KCENV_KEYS__` 中登记过的变量名，然后逐个精确读取：
 
 ```sh
+# macOS
 security find-generic-password -s kcenv -a NAME -w
+
+# Linux
+secret-tool lookup service kcenv account NAME
 ```
 
-它不会执行全局 Keychain dump，也不会枚举其他 service。
+它不会执行全局秘钥库 dump，也不会枚举其他 service。
 
 ## 安装
+
+### 1. 安装平台依赖
+
+**macOS**：系统自带 `security`，无需额外安装。
+
+**Linux**：安装 `secret-tool`（桌面版通常已有 gnome-keyring 或 KWallet 后台，只需补 CLI）：
+
+```sh
+# Debian / Ubuntu
+sudo apt install libsecret-tools
+
+# Fedora
+sudo dnf install libsecret-tools
+
+# Arch Linux（secret-tool 包含在 libsecret 包中）
+sudo pacman -S libsecret
+```
+
+### 2. 安装 kcenv
 
 复制脚本到 `PATH`：
 
@@ -350,11 +376,11 @@ mkdir -p ~/.agents/skills/kcenv
 cp skills/kcenv/SKILL.md ~/.agents/skills/kcenv/SKILL.md
 ```
 
-该 skill 约束 agent 在处理 `kcenv`、Keychain env、`env.fish` 迁移时：
+该 skill 约束 agent 在处理 `kcenv`、秘钥环 env、`env.fish` 迁移时：
 
 - 不打印明文秘钥。
-- 只操作 `kcenv`。
-- 不扫描全局 Keychain。
+- 只操作 `kcenv` 命名空间。
+- 不扫描全局秘钥库。
 - 修改前先说明影响范围。
 - 写入后用长度/哈希/一致性检查验证。
 
@@ -370,21 +396,52 @@ cp skills/kcenv/SKILL.md ~/.agents/skills/kcenv/SKILL.md
 fish -c 'kcenv export --fish | source; your-command'
 ```
 
-### Keychain 弹窗
+### macOS Keychain 弹窗
 
 首次读取某个条目时，macOS 可能要求允许 Terminal/iTerm/Warp 访问 Keychain。允许后一般会缓存。
 
+### Linux `secret-tool` 未找到
+
+安装 `libsecret-tools`（见上方安装说明）。Arch 用户安装 `libsecret` 即可。
+
+### Linux keyring 未解锁
+
+桌面登录后 gnome-keyring 或 KWallet 通常会自动解锁。如果 SSH、无头环境或后台任务读取失败，可能是 Secret Service 未运行或 keyring 处于锁定状态。
+
+无桌面会话时可手动启动：
+
+```sh
+eval "$(dbus-run-session -- sh -c 'gnome-keyring-daemon --unlock --components=secrets')"
+```
+
+KDE 用户可在系统设置中确认已启用 KWallet 的 Secret Service 接口。
+
 ### 后台任务读取失败
 
-SSH、launchd、CI、后台进程可能没有已解锁的 GUI Keychain 会话。此时需要调整运行环境，或改用专门的 secret manager。
+SSH、launchd/systemd 服务、CI、后台进程可能没有已解锁的秘钥环会话。此时需要调整运行环境，或改用专门的 secret manager。`kcenv` 不适合无 keyring 的容器/CI 环境。
+
+## 跨平台迁移
+
+macOS 与 Linux 的秘钥库不共享。如需迁移，在目标机器上逐个导入：
+
+```sh
+# 在源机器导出变量名，在目标机器逐个 set
+for name in $(kcenv list); do
+  printf '%s' "$(kcenv get "$name")" | kcenv set "$name"
+done
+```
 
 ## 禁止操作
 
 不要用这些命令实现 list/export：
 
 ```sh
+# macOS
 security dump-keychain
 security find-generic-password -g
+
+# Linux
+secret-tool search --all
 ```
 
-`kcenv` 的设计目标是只精确读写自己的 service/account，不全局扫描 Keychain。
+`kcenv` 的设计目标是只精确读写自己的 service/account，不全局扫描秘钥库。
