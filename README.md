@@ -97,6 +97,12 @@ end
 kcenv set OPENAI_API_KEY
 ```
 
+也可以直接把值作为第二个参数传入（会出现在进程列表中，敏感场景优先用 stdin）：
+
+```sh
+kcenv set DEEPSEEK_API_KEY sk-...
+```
+
 也可以从 stdin 写入，适合迁移脚本：
 
 ```sh
